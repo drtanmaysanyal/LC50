@@ -1,0 +1,36 @@
+name: keep-alive
+on:
+  schedule:
+    - cron: "0 */8 * * *"   # every 8 hours
+  workflow_dispatch:         # lets you run it by hand
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Supabase
+        run: |
+          curl -s -o /dev/null -w "supabase: %{http_code}\n" \
+            "${{ secrets.SUPABASE_URL }}/rest/v1/lc50_results?select=id&limit=1" \
+            -H "apikey: ${{ secrets.SUPABASE_KEY }}"
+
+      - name: Wake Streamlit app
+        env:
+          APP_URL: ${{ secrets.APP_URL }}
+        run: |
+          pip install playwright
+          playwright install --with-deps chromium
+          python - <<'EOF'
+          import os
+          from playwright.sync_api import sync_playwright
+          with sync_playwright() as p:
+              b = p.chromium.launch()
+              pg = b.new_page()
+              pg.goto(os.environ["APP_URL"], timeout=120000)
+              pg.wait_for_timeout(15000)
+              btn = pg.get_by_text("get this app back up")
+              if btn.count():
+                  btn.first.click()
+                  pg.wait_for_timeout(30000)
+              b.close()
+          EOF
