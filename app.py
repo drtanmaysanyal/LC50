@@ -13,6 +13,7 @@ from report import build_pdf, make_chart
 st.set_page_config(page_title="LC50 Probit Calculator", page_icon="🧪", layout="wide")
 
 TABLE = "lc50_results"
+SHOW_SIGNUP = False  # temporarily hide the Sign up tab; set True to bring it back
 
 
 # --------------------------------------------------------------------------
@@ -30,7 +31,11 @@ def login_screen():
     st.caption("Sign in to analyse toxicity data, save results and download PDF reports.")
     _, mid, _ = st.columns([1, 2, 1])
     with mid:
-        t_in, t_up, t_rs = st.tabs(["Log in", "Sign up", "Forgot password"])
+        if SHOW_SIGNUP:
+            t_in, t_up, t_rs = st.tabs(["Log in", "Sign up", "Forgot password"])
+        else:
+            t_in, t_rs = st.tabs(["Log in", "Forgot password"])
+            t_up = None
         with t_in:
             with st.form("login"):
                 email = st.text_input("Email")
@@ -43,7 +48,8 @@ def login_screen():
                     st.rerun()
                 except Exception as e:
                     st.error(f"Login failed: {e}")
-        with t_up:
+        if t_up is not None:
+          with t_up:
             with st.form("signup"):
                 email = st.text_input("Email", key="su_email")
                 pw = st.text_input("Password (min 6 characters)", type="password", key="su_pw")
@@ -51,11 +57,10 @@ def login_screen():
             if ok:
                 try:
                     r = sb().auth.sign_up({"email": email.strip(), "password": pw})
-                    if r.session:  # email confirmation disabled in Supabase
-                        st.session_state.user = {"id": r.user.id, "email": r.user.email}
-                        st.rerun()
-                    else:
-                        st.success("Account created. Check your email to confirm it, then log in.")
+                    if not r.session:  # no session returned -> sign in directly
+                        r = sb().auth.sign_in_with_password({"email": email.strip(), "password": pw})
+                    st.session_state.user = {"id": r.user.id, "email": r.user.email}
+                    st.rerun()
                 except Exception as e:
                     st.error(f"Sign up failed: {e}")
         with t_rs:
