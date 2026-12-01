@@ -1,6 +1,6 @@
 """LC50 Probit Calculator - Streamlit app with Supabase login and saved results."""
 import math
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 import pandas as pd
 import streamlit as st
@@ -13,7 +13,8 @@ from report import build_pdf, make_chart
 st.set_page_config(page_title="LC50 Probit Calculator", page_icon="🧪", layout="wide")
 
 TABLE = "lc50_results"
-SHOW_SIGNUP = False  # temporarily hide the Sign up tab; set True to bring it back
+TRIAL_HOURS = int(st.secrets.get("TRIAL_HOURS", 48))
+ADMINS = [e.lower() for e in st.secrets.get("ADMIN_EMAILS", [])]  # never expire
 
 
 # --------------------------------------------------------------------------
@@ -26,50 +27,55 @@ def sb():
     return st.session_state.sb
 
 
+def to_dt(v):
+    d = v if isinstance(v, datetime) else datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+    return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+
+
+def set_user(r):
+    st.session_state.user = {"id": r.user.id, "email": r.user.email, "created": to_dt(r.user.created_at)}
+
+
 def login_screen():
     st.title("🧪 LC50 Probit Calculator")
-    st.caption("Sign in to analyse toxicity data, save results and download PDF reports.")
+    st.caption(f"Enter your email and a password to start your free {TRIAL_HOURS // 24}-day trial. "
+               "New email? Your account is created automatically. Returning? Use the same password.")
     _, mid, _ = st.columns([1, 2, 1])
     with mid:
-        if SHOW_SIGNUP:
-            t_in, t_up, t_rs = st.tabs(["Log in", "Sign up", "Forgot password"])
-        else:
-            t_in, t_rs = st.tabs(["Log in", "Forgot password"])
-            t_up = None
-        with t_in:
-            with st.form("login"):
-                email = st.text_input("Email")
-                pw = st.text_input("Password", type="password")
-                ok = st.form_submit_button("Log in", type="primary", use_container_width=True)
-            if ok:
+        with st.form("login"):
+            email = st.text_input("Email")
+            pw = st.text_input("Password (min 6 characters)", type="password")
+            ok = st.form_submit_button("Start / continue", type="primary", use_container_width=True)
+        if ok:
+            email = email.strip().lower()
+            if "@" not in email or len(pw) < 6:
+                st.error("Enter a valid email and a password of at least 6 characters.")
+                return
+            r = None
+            try:
+                r = sb().auth.sign_in_with_password({"email": email, "password": pw})
+            except Exception:
+                r = None  # wrong password OR new user: try to create the account
+            if r is None:
                 try:
-                    r = sb().auth.sign_in_with_password({"email": email.strip(), "password": pw})
-                    st.session_state.user = {"id": r.user.id, "email": r.user.email}
-                    st.rerun()
+                    r = sb().auth.sign_up({"email": email, "password": pw})
+                    if not r.session:
+                        st.error("Supabase still requires email confirmation. In Supabase go to "
+                                 "Authentication > Providers > Email and turn off 'Confirm email'.")
+                        return
                 except Exception as e:
-                    st.error(f"Login failed: {e}")
-        if t_up is not None:
-          with t_up:
-            with st.form("signup"):
-                email = st.text_input("Email", key="su_email")
-                pw = st.text_input("Password (min 6 characters)", type="password", key="su_pw")
-                ok = st.form_submit_button("Create account", use_container_width=True)
-            if ok:
+                    if "already" in str(e).lower():
+                        st.error("This email already has an account and the password is incorrect.")
+                    else:
+                        st.error(f"Could not sign in: {e}")
+                    return
+            set_user(r)
+            st.rerun()
+        with st.expander("Forgot password"):
+            fe = st.text_input("Email", key="rs_email")
+            if st.button("Send reset link"):
                 try:
-                    r = sb().auth.sign_up({"email": email.strip(), "password": pw})
-                    if not r.session:  # no session returned -> sign in directly
-                        r = sb().auth.sign_in_with_password({"email": email.strip(), "password": pw})
-                    st.session_state.user = {"id": r.user.id, "email": r.user.email}
-                    st.rerun()
-                except Exception as e:
-                    st.error(f"Sign up failed: {e}")
-        with t_rs:
-            with st.form("reset"):
-                email = st.text_input("Email", key="rs_email")
-                ok = st.form_submit_button("Send reset link", use_container_width=True)
-            if ok:
-                try:
-                    sb().auth.reset_password_for_email(email.strip())
+                    sb().auth.reset_password_for_email(fe.strip())
                     st.success("If the account exists, a reset email has been sent.")
                 except Exception as e:
                     st.error(f"Could not send reset email: {e}")
@@ -88,6 +94,14 @@ if "user" not in st.session_state:
     st.stop()
 
 user = st.session_state.user
+is_admin = user["email"].lower() in ADMINS
+trial_end = user["created"] + timedelta(hours=TRIAL_HOURS)
+time_left = trial_end - datetime.now(timezone.utc)
+if not is_admin and time_left.total_seconds() <= 0:
+    st.title("🧪 LC50 Probit Calculator")
+    st.error("Your free trial has ended. Please contact the owner to continue.")
+    st.button("Log out", on_click=lambda: (sb().auth.sign_out(), st.session_state.clear()))
+    st.stop()
 
 # --------------------------------------------------------------------------
 # Session defaults and callbacks
@@ -156,6 +170,11 @@ def cb_load_saved(rec):
 with st.sidebar:
     st.markdown("### 🧪 LC50 Probit")
     st.caption(f"Signed in as **{user['email']}**")
+    if is_admin:
+        st.caption("Admin: no trial limit")
+    else:
+        h = int(time_left.total_seconds() // 3600)
+        st.info(f"Trial: {h // 24}d {h % 24}h left")
     st.button("Log out", on_click=logout, use_container_width=True)
 
 st.title("LC50 Probit Calculator")
